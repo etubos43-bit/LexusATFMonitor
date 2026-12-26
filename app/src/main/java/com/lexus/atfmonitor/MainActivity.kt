@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -19,9 +18,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import kotlinx.coroutines.*
-import java.io.InputStream
-import java.io.OutputStream
-import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
@@ -36,29 +32,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvCoolantTemp: TextView
     private lateinit var tvVoltage: TextView
     private lateinit var tvTimer: TextView
-    private lateinit var btnTimer10: Button
-    private lateinit var btnTimer15: Button
-    private lateinit var btnTimerStop: Button
-    private lateinit var btnScanErrors: Button
-    private lateinit var btnClearErrors: Button
     private lateinit var tvRawLog: TextView
 
     private var bluetoothAdapter: BluetoothAdapter? = null
+    private lateinit var elm: ElmHelper
     private var pairedDevices: List<BluetoothDevice> = emptyList()
-    private var socket: BluetoothSocket? = null
-    private var inputStream: InputStream? = null
-    private var outputStream: OutputStream? = null
-
     private var isMonitoring = false
     private var monitorJob: Job? = null
     private var countDownTimer: CountDownTimer? = null
     private var alarmTriggered = false
-    private var pendingDiagnosticCommand: String? = null
+    private var pendingCmd: String? = null
 
-    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    private val headerOptions = listOf("ATSH 68 6A F1", "ATSH 82 10 F1")
-    private val pidOptions = listOf("21D9", "2101")
-    private val thresholdOptions = listOf(20, 25, 30, 35, 40, 50)
+    private val headers = listOf("ATSH 68 6A F1", "ATSH 82 10 F1")
+    private val pids = listOf("21D9", "2101")
+    private val thresholds = listOf(20, 25, 30, 35, 40, 50)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,137 +63,117 @@ class MainActivity : AppCompatActivity() {
         tvCoolantTemp = findViewById(R.id.tvCoolantTemp)
         tvVoltage = findViewById(R.id.tvVoltage)
         tvTimer = findViewById(R.id.tvTimer)
-        btnTimer10 = findViewById(R.id.btnTimer10)
-        btnTimer15 = findViewById(R.id.btnTimer15)
-        btnTimerStop = findViewById(R.id.btnTimerStop)
-        btnScanErrors = findViewById(R.id.btnScanErrors)
-        btnClearErrors = findViewById(R.id.btnClearErrors)
         tvRawLog = findViewById(R.id.tvRawLog)
 
         bluetoothAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        elm = ElmHelper(bluetoothAdapter)
 
-        spinnerHeader.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, headerOptions)
-        spinnerPid.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, pidOptions)
-        spinnerAtfThreshold.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, thresholdOptions.map { "+$it °C" })
+        spinnerHeader.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, headers)
+        spinnerPid.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, pids)
+        spinnerAtfThreshold.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, thresholds.map { "+$it °C" })
         spinnerAtfThreshold.setSelection(1)
 
         btnConnect.setOnClickListener { if (isMonitoring) stopMonitoring() else startMonitoring() }
-        btnTimer10.setOnClickListener { startWarmupTimer(10) }
-        btnTimer15.setOnClickListener { startWarmupTimer(15) }
-        btnTimerStop.setOnClickListener {
-            countDownTimer?.cancel()
-            tvTimer.text = "Таймер: Стоп"
+        findViewById<Button>(R.id.btnTimer10).setOnClickListener { startTimer(10) }
+        findViewById<Button>(R.id.btnTimer15).setOnClickListener { startTimer(15) }
+        findViewById<Button>(R.id.btnTimerStop).setOnClickListener { countDownTimer?.cancel(); tvTimer.text = "Таймер: Стоп" }
+        findViewById<Button>(R.id.btnScanErrors).setOnClickListener { if (isMonitoring) pendingCmd = "SCAN" }
+        findViewById<Button>(R.id.btnClearErrors).setOnClickListener {
+            if (isMonitoring) AlertDialog.Builder(this).setTitle("Сброс ошибок").setMessage("Очистить ДВС и ABS?")
+                .setPositiveButton("Да") { _, _ -> pendingCmd = "CLEAR" }.setNegativeButton("Отмена", null).show()
         }
-        btnScanErrors.setOnClickListener {
-            if (!isMonitoring) Toast.makeText(this, "Сначала подключитесь к ELM327", Toast.LENGTH_SHORT).show()
-            else {
-                pendingDiagnosticCommand = "SCAN"
-                tvRawLog.text = "Запрос чтения ошибок ДВС и ABS (28)..."
-            }
-        }
-        btnClearErrors.setOnClickListener {
-            if (!isMonitoring) Toast.makeText(this, "Сначала подключитесь к ELM327", Toast.LENGTH_SHORT).show()
-            else {
-                AlertDialog.Builder(this)
-                    .setTitle("Сброс ошибок")
-                    .setMessage("Очистить коды неисправностей ДВС и ABS/VSC?")
-                    .setPositiveButton("Да") { _, _ ->
-                        pendingDiagnosticCommand = "CLEAR"
-                        tvRawLog.text = "Отправка команды сброса ошибок..."
-                    }
-                    .setNegativeButton("Отмена", null)
-                    .show()
-            }
-        }
-        checkBluetoothPermissions()
+        checkPerms()
     }
 
-    private fun checkBluetoothPermissions() {
-        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-        }
-        val missing = perms.filter { ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
-        else loadPairedDevices()
+    private fun checkPerms() {
+        val p = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { p.add(Manifest.permission.BLUETOOTH_CONNECT); p.add(Manifest.permission.BLUETOOTH_SCAN) }
+        val m = p.filter { ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (m.isNotEmpty()) ActivityCompat.requestPermissions(this, m.toTypedArray(), 101) else loadDevices()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        loadPairedDevices()
-    }
+    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) { super.onRequestPermissionsResult(rc, p, gr); loadDevices() }
 
     @SuppressLint("MissingPermission")
-    private fun loadPairedDevices() {
-        val devices = bluetoothAdapter?.bondedDevices?.toList() ?: emptyList()
-        pairedDevices = devices
-        val names = if (devices.isEmpty()) listOf("Нет сопряжённых BT устройств")
-        else devices.map { "${it.name ?: "Unknown"} (${it.address})" }
+    private fun loadDevices() {
+        pairedDevices = bluetoothAdapter?.bondedDevices?.toList() ?: emptyList()
+        val names = if (pairedDevices.isEmpty()) listOf("Нет BT устройств") else pairedDevices.map { "${it.name ?: "BT"} (${it.address})" }
         spinnerDevices.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        val idx = devices.indexOfFirst { (it.name ?: "").contains("OBD", true) || (it.name ?: "").contains("ELM", true) || (it.name ?: "").contains("FW202", true) }
+        val idx = pairedDevices.indexOfFirst { (it.name ?: "").contains("OBD", true) || (it.name ?: "").contains("ELM", true) || (it.name ?: "").contains("FW202", true) }
         if (idx >= 0) spinnerDevices.setSelection(idx)
     }
 
     @SuppressLint("MissingPermission")
     private fun startMonitoring() {
-        if (pairedDevices.isEmpty()) {
-            loadPairedDevices()
-            if (pairedDevices.isEmpty()) {
-                Toast.makeText(this, "Сопрягите Foxwell FW202 в настройках Bluetooth", Toast.LENGTH_LONG).show()
-                return
-            }
-        }
-        val device = pairedDevices[spinnerDevices.selectedItemPosition]
-        isMonitoring = true
-        alarmTriggered = false
-        btnConnect.text = "Стоп"
+        if (pairedDevices.isEmpty()) { loadDevices(); if (pairedDevices.isEmpty()) return }
+        val dev = pairedDevices[spinnerDevices.selectedItemPosition]
+        isMonitoring = true; alarmTriggered = false; btnConnect.text = "Стоп"
 
         monitorJob = CoroutineScope(Dispatchers.IO).launch {
             while (isMonitoring) {
                 try {
-                    updateStatus("Подключение к ${device.name}...")
-                    closeSocket()
-                    val tmpSocket = device.createRfcommSocketToServiceRecord(sppUuid)
-                    bluetoothAdapter?.cancelDiscovery()
-                    tmpSocket.connect()
-                    socket = tmpSocket
-                    inputStream = tmpSocket.inputStream
-                    outputStream = tmpSocket.outputStream
-
-                    updateStatus("Инициализация K-Line (Lexus RX300)...")
-                    initElm327()
-                    updateStatus("Подключено: ${device.name}")
-
-                    var lastHeader = ""
-                    while (isMonitoring && socket?.isConnected == true) {
-                        val diagCmd = pendingDiagnosticCommand
-                        if (diagCmd != null) {
-                            pendingDiagnosticCommand = null
-                            if (diagCmd == "SCAN") runDiagnosticsScan() else if (diagCmd == "CLEAR") runDiagnosticsClear()
-                            lastHeader = ""
+                    setStatus("Подключение к ${dev.name}...")
+                    elm.connectAndInit(dev)
+                    setStatus("Подключено: ${dev.name}")
+                    var lastHdr = ""
+                    while (isMonitoring && elm.isConnected) {
+                        val cmd = pendingCmd
+                        if (cmd != null) {
+                            pendingCmd = null
+                            val res = if (cmd == "SCAN") elm.scanErrors() else elm.clearErrors()
+                            withContext(Dispatchers.Main) { tvRawLog.text = res }
+                            lastHdr = ""
                         }
-
-                        val selectedHeader = headerOptions[spinnerHeader.selectedItemPosition]
-                        val selectedPid = pidOptions[spinnerPid.selectedItemPosition]
-                        if (selectedHeader != lastHeader) {
-                            sendCommand(selectedHeader)
-                            lastHeader = selectedHeader
-                        }
-
-                        val rawAtf = sendCommand(selectedPid)
-                        val atfC = parseAtfTemp(rawAtf, selectedPid)
-
-                        sendCommand("ATSH 68 6A F1")
-                        lastHeader = "ATSH 68 6A F1"
-                        val rawCoolant = sendCommand("0105")
-                        val coolantC = parseCoolantTemp(rawCoolant)
-
-                        val voltStr = sendCommand("ATRV").replace(">", "").trim()
-
+                        val hdr = headers[spinnerHeader.selectedItemPosition]
+                        val pid = pids[spinnerPid.selectedItemPosition]
+                        if (hdr != lastHdr) { elm.sendCommand(hdr); lastHdr = hdr }
+                        val rawAtf = elm.sendCommand(pid)
+                        val atf = elm.parseAtf(rawAtf, pid)
+                        elm.sendCommand("ATSH 68 6A F1"); lastHdr = "ATSH 68 6A F1"
+                        val rawEct = elm.sendCommand("0105")
+                        val ect = elm.parseCoolant(rawEct)
+                        val volt = elm.sendCommand("ATRV").replace(">", "").trim()
                         withContext(Dispatchers.Main) {
-                            tvAtfTemp.text = if (atfC != null) "$atfC °C" else "-- °C"
-                            tvCoolantTemp.text = if (coolantC != null) "$coolantC °C" else "-- °C"
-                            tvVoltage.text = if (voltStr.isNotEmpty()) voltStr else "--.- V"
-                            tvRawLog.text = "HDR: $selectedHeader | PID: $selectedPid\nATF RAW: $rawAtf\nECT RAW: $rawCoolant | BAT: $voltStr"
-                            checkAtfAlarm(atfC)
+                            tvAtfTemp.text = if (atf != null) "$atf °C" else "-- °C"
+                            tvCoolantTemp.text = if (ect != null) "$ect °C" else "-- °C"
+                            tvVoltage.text = volt.ifEmpty { "--.- V" }
+                            tvRawLog.text = "HDR: $hdr | PID: $pid\nATF: $rawAtf\nECT: $rawEct | BAT: $volt"
+                            checkAlarm(atf)
+                        }
+                        delay(1200)
+                    }
+                } catch (e: Exception) {
+                    setStatus("Обрыв: ${e.message}. Повтор 3с...")
+                    elm.close()
+                    delay(3000)
+                }
+            }
+        }
+    }
+
+    private fun stopMonitoring() { isMonitoring = false; monitorJob?.cancel(); elm.close(); btnConnect.text = "Подкл."; tvStatus.text = "Статус: Отключено" }
+
+    private fun checkAlarm(atf: Int?) {
+        if (atf == null || !cbAtfAlarm.isChecked) return
+        val th = thresholds[spinnerAtfThreshold.selectedItemPosition]
+        if (atf >= th && !alarmTriggered) {
+            alarmTriggered = true
+            try { ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1200) } catch (_: Exception) {}
+            Toast.makeText(this, "АКПП прогрета до +$atf °C!", Toast.LENGTH_LONG).show()
+        } else if (atf < th - 3) alarmTriggered = false
+    }
+
+    private fun startTimer(min: Int) {
+        countDownTimer?.cancel()
+        countDownTimer = object : CountDownTimer(min * 60000L, 1000) {
+            override fun onTick(ms: Long) { val s = ms / 1000; tvTimer.text = String.format("Таймер: %02d:%02d", s / 60, s % 60) }
+            override fun onFinish() {
+                tvTimer.text = "Таймер: 00:00 (Готово)"
+                try { ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1200) } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private suspend fun setStatus(t: String) = withContext(Dispatchers.Main) { tvStatus.text = "Статус: $t" }
+    override fun onDestroy() { super.onDestroy(); countDownTimer?.cancel(); stopMonitoring() }
+}
