@@ -43,8 +43,8 @@ class MainActivity : AppCompatActivity() {
     private var alarmTriggered = false
     private var pendingCmd: String? = null
 
-    private val headers = listOf("ATSH 68 6A F1", "ATSH 82 10 F1")
-    private val pids = listOf("21D9", "2101")
+    private val headers = listOf("ATSH 68 10 F1", "ATSH 68 18 F1", "ATSH 82 10 F1", "ATSH 68 6A F1")
+    private val pids = listOf("21D9", "2101", "21B4")
     private val thresholds = listOf(20, 25, 30, 35, 40, 50)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,24 +120,27 @@ class MainActivity : AppCompatActivity() {
                         val cmd = pendingCmd
                         if (cmd != null) {
                             pendingCmd = null
-                            val res = if (cmd == "SCAN") elm.scanErrors() else elm.clearErrors()
+                            val res = if (cmd == "SCAN") elm.probeAtfPids() + "\n" + elm.scanErrors() else elm.clearErrors()
                             withContext(Dispatchers.Main) { tvRawLog.text = res }
+                            delay(5000)
                             lastHdr = ""
                         }
                         val hdr = headers[spinnerHeader.selectedItemPosition]
                         val pid = pids[spinnerPid.selectedItemPosition]
-                        if (hdr != lastHdr) { elm.sendCommand(hdr); lastHdr = hdr }
-                        val rawAtf = elm.sendCommand(pid)
+                        if (hdr != lastHdr) { elm.sendCommand(hdr, 400); lastHdr = hdr }
+                        val rawAtf = elm.sendCommand(pid, 1500)
                         val atf = elm.parseAtf(rawAtf, pid)
-                        elm.sendCommand("ATSH 68 6A F1"); lastHdr = "ATSH 68 6A F1"
-                        val rawEct = elm.sendCommand("0105")
+                        elm.sendCommand("ATSH 68 6A F1", 400); lastHdr = "ATSH 68 6A F1"
+                        val rawEct = elm.sendCommand("0105", 1500)
                         val ect = elm.parseCoolant(rawEct)
-                        val volt = elm.sendCommand("ATRV").replace(">", "").trim()
+                        val volt = elm.sendCommand("ATRV", 600).replace(">", "").trim()
                         withContext(Dispatchers.Main) {
                             tvAtfTemp.text = if (atf != null) "$atf °C" else "-- °C"
                             tvCoolantTemp.text = if (ect != null) "$ect °C" else "-- °C"
                             tvVoltage.text = volt.ifEmpty { "--.- V" }
-                            tvRawLog.text = "HDR: $hdr | PID: $pid\nATF: $rawAtf\nECT: $rawEct | BAT: $volt"
+                            if (pendingCmd == null) {
+                                tvRawLog.text = "HDR: $hdr | PID: $pid\nATF: $rawAtf\nECT: $rawEct | BAT: $volt"
+                            }
                             checkAlarm(atf)
                         }
                         delay(1200)
