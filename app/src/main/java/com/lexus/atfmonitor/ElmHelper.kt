@@ -36,7 +36,7 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         sendCommand("ATL0", 400)
         sendCommand("ATS0", 400)
         sendCommand("ATH1", 400)
-        sendCommand("ATSP0", 500)
+        sendCommand("ATSP3", 500)
         sendCommand("0100", 6000)
     }
 
@@ -48,7 +48,7 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         } catch (_: Exception) {}
     }
 
-    suspend fun sendCommand(cmd: String, timeoutMs: Long = 2000): String = withContext(Dispatchers.IO) {
+    suspend fun sendCommand(cmd: String, timeoutMs: Long = 1800): String = withContext(Dispatchers.IO) {
         val out = outputStream ?: return@withContext "NO STREAM"
         val inp = inputStream ?: return@withContext "NO STREAM"
         while (inp.available() > 0) inp.read()
@@ -76,65 +76,76 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
     }
 
     suspend fun probeAtfPids(): String {
-        val sb = StringBuilder("=== ТЕСТ TOYOTA KWP (АКПП) ===\n")
+        val sb = StringBuilder("=== TOYOTA ISO 9141-2 (ATSP3) ===\n")
 
-        // Тест 1: Toyota KWP Fast Init (ATSP5)
-        sendCommand("ATSP5", 500)
-        sendCommand("ATSH 81 10 F1", 400)
-        val fastInit = sendCommand("81", 3000)
-        sendCommand("ATSH 82 10 F1", 400)
-        val r5_d9 = sendCommand("21D9", 2500)
-        val r5_01 = sendCommand("2101", 2500)
-        sb.append("FastInit(81): $fastInit\n21D9: $r5_d9\n2101: $r5_01\n\n")
-
-        // Тест 2: Toyota KWP 5-Baud Init (ATSP4 + ATIIA 10, ждём 6 сек)
-        sendCommand("ATSP4", 500)
-        sendCommand("ATIIA 10", 400)
-        sendCommand("ATSH 82 10 F1", 400)
-        val r4_d9 = sendCommand("21D9", 6500)
-        val r4_01 = sendCommand("2101", 2500)
-        sb.append("SlowInit(ATSP4):\n21D9: $r4_d9\n2101: $r4_01\n")
-
-        sendCommand("ATSP0", 500)
+        // 1. Проверка расширенных PID в текущем OBD-режиме (адрес 33)
+        sendCommand("ATSP3", 400)
         sendCommand("ATSH 68 6A F1", 400)
-        sendCommand("0100", 5000)
+        for (p in listOf("01B4", "01D9", "01A1")) {
+            val r = sendCommand(p, 1500)
+            if (!r.contains("NO DATA") && !r.contains("ERROR")) sb.append("OBD $p: $r\n")
+        }
+
+        // 2. Заводской вход Toyota через ATIIA 13 (ISO 9141-2)
+        sendCommand("ATPC", 400)
+        sendCommand("ATSP3", 400)
+        sendCommand("ATIIA 13", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        val r13_d9 = sendCommand("21D9", 6500)
+        val r13_01 = sendCommand("2101", 2000)
+        sb.append("IIA 13 -> 21D9: $r13_d9 | 2101: $r13_01\n")
+
+        // 3. Заводской вход Toyota через ATIIA 10 (ISO 9141-2)
+        sendCommand("ATPC", 400)
+        sendCommand("ATSP3", 400)
+        sendCommand("ATIIA 10", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        val r10_d9 = sendCommand("21D9", 6500)
+        val r10_01 = sendCommand("2101", 2000)
+        sb.append("IIA 10 -> 21D9: $r10_d9 | 2101: $r10_01\n")
+
+        // Возврат на стандартный адрес 33 для ОЖ
+        sendCommand("ATPC", 400)
+        sendCommand("ATIIA 33", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        sendCommand("0100", 6000)
         return sb.toString()
     }
 
     suspend fun scanErrors(): String {
         val sb = StringBuilder()
-        sendCommand("ATSP0", 500)
-        sendCommand("ATSH 68 6A F1", 500)
-        sb.append("=== ДВС / АКПП (Mode 03) ===\n${sendCommand("03", 5000)}\n\n")
+        sendCommand("ATSP3", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        sb.append("=== ДВС (Mode 03) ===\n${sendCommand("03", 4000)}\n\n")
 
-        sendCommand("ATSP4", 500)
-        sendCommand("ATIIA 28", 500)
-        sendCommand("ATSH 82 28 F1", 500)
-        val dtc1 = sendCommand("13", 6500)
-        val dtc2 = if (dtc1.contains("NO DATA") || dtc1.contains("ERROR") || dtc1.contains("7F")) sendCommand("18 00 FF 00", 3000) else ""
-        sb.append("=== ABS / VSC / TRC (Адрес 28) ===\nОтвет 13: $dtc1")
-        if (dtc2.isNotEmpty()) sb.append("\nОтвет 18: $dtc2")
+        // ABS / VSC / TRC (адрес 28) по ISO 9141-2 (ATSP3 + ATIIA 28)
+        sendCommand("ATPC", 400)
+        sendCommand("ATSP3", 400)
+        sendCommand("ATIIA 28", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        val absDtc = sendCommand("13", 6500)
+        val absDtc2 = if (absDtc.contains("NO DATA") || absDtc.contains("ERROR")) sendCommand("2101", 2000) else ""
+        sb.append("=== ABS (ATIIA 28 на ATSP3) ===\n13: $absDtc")
+        if (absDtc2.isNotEmpty()) sb.append("\n2101: $absDtc2")
 
-        sendCommand("ATSP0", 500)
-        sendCommand("ATIIA 13", 500)
-        sendCommand("ATSH 68 6A F1", 500)
-        sendCommand("0100", 5000)
+        sendCommand("ATPC", 400)
+        sendCommand("ATIIA 33", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        sendCommand("0100", 6000)
         return sb.toString()
     }
 
     suspend fun clearErrors(): String {
-        sendCommand("ATSP0", 500)
-        sendCommand("ATSH 68 6A F1", 500)
-        val c1 = sendCommand("04", 4000)
-        sendCommand("ATSP4", 500)
-        sendCommand("ATIIA 28", 500)
-        sendCommand("ATSH 82 28 F1", 500)
-        val c2 = sendCommand("14 FF 00", 6500)
-        sendCommand("ATSP0", 500)
-        sendCommand("ATIIA 13", 500)
-        sendCommand("ATSH 68 6A F1", 500)
-        sendCommand("0100", 5000)
-        return "Сброс ДВС: $c1\nСброс ABS (28): $c2"
+        sendCommand("ATSP3", 400)
+        sendCommand("ATSH 68 6A F1", 400)
+        val c1 = sendCommand("04", 3500)
+        sendCommand("ATPC", 400)
+        sendCommand("ATIIA 28", 400)
+        val c2 = sendCommand("14", 6500)
+        sendCommand("ATPC", 400)
+        sendCommand("ATIIA 33", 400)
+        sendCommand("0100", 6000)
+        return "Сброс ДВС: $c1\nСброс ABS: $c2"
     }
 
     fun parseCoolant(raw: String): Int? {
