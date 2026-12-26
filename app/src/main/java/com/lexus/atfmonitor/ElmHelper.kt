@@ -76,76 +76,28 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
     }
 
     suspend fun probeAtfPids(): String {
-        val sb = StringBuilder("=== TOYOTA K-LINE ТЕСТ ===\n")
-
-        // 1. Toyota KWP2000 с адресом 13 (заводской для RX300 1MZ-FE)
-        sendCommand("ATPC", 400)
-        sendCommand("ATSP4", 400)
-        sendCommand("ATIIA 13", 400)
-        sendCommand("ATST 64", 400)
-        sendCommand("ATSH 82 10 F1", 400)
-        val r13_01 = sendCommand("2101", 7000)
-        val r13_d9 = sendCommand("21D9", 2500)
-        sb.append("IIA13 (82 10 F1):\n2101: $r13_01\n21D9: $r13_d9\n\n")
-
-        // 2. ISO 9141-2 с адресом 13 (заводской для старых Toyota/Lexus)
-        sendCommand("ATPC", 400)
-        sendCommand("ATSP3", 400)
-        sendCommand("ATIIA 13", 400)
-        sendCommand("ATST 64", 400)
+        val sb = StringBuilder("=== ПОДДЕРЖИВАЕМЫЕ PID (RX300) ===\n")
         sendCommand("ATSH 68 6A F1", 400)
-        val iso13_01 = sendCommand("2101", 7000)
-        val iso13_d9 = sendCommand("21D9", 2500)
-        sb.append("ISO IIA13 (68 6A F1):\n2101: $iso13_01\n21D9: $iso13_d9\n")
-
-        // Возврат в стабильный режим для ОЖ и бортсети
-        sendCommand("ATPC", 400)
-        sendCommand("ATIIA 33", 400)
-        sendCommand("ATSP0", 500)
-        sendCommand("ATSH 68 6A F1", 400)
-        sendCommand("0100", 6000)
+        for (pid in listOf("0100", "0120", "0140", "0160", "0180", "01A0", "01C0")) {
+            val r = sendCommand(pid, 1500)
+            if (!r.contains("NO DATA") && !r.contains("ERROR")) {
+                sb.append("$pid: $r\n")
+            }
+        }
         return sb.toString()
     }
 
     suspend fun scanErrors(): String {
-        val sb = StringBuilder()
-        sendCommand("ATSP0", 400)
         sendCommand("ATSH 68 6A F1", 400)
-        sb.append("=== ДВС (Mode 03) ===\n${sendCommand("03", 5000)}\n\n")
-
-        // ABS / VSC / TRC (адрес 28) по Toyota KWP (ATSP4 + ATIIA 28 + ATST 64)
-        sendCommand("ATPC", 400)
-        sendCommand("ATSP4", 400)
-        sendCommand("ATIIA 28", 400)
-        sendCommand("ATST 64", 400)
-        sendCommand("ATSH 82 28 F1", 400)
-        val abs1 = sendCommand("13", 7000)
-        val abs2 = if (abs1.contains("NO DATA") || abs1.contains("ERROR") || abs1.contains("7F")) sendCommand("2101", 2500) else ""
-        sb.append("=== ABS (IIA 28) ===\n13: $abs1")
-        if (abs2.isNotEmpty()) sb.append("\n2101: $abs2")
-
-        sendCommand("ATPC", 400)
-        sendCommand("ATIIA 33", 400)
-        sendCommand("ATSP0", 500)
-        sendCommand("ATSH 68 6A F1", 400)
-        sendCommand("0100", 6000)
-        return sb.toString()
+        val dtc = sendCommand("03", 2500)
+        val pending = sendCommand("07", 2500)
+        return "=== ОШИБКИ ДВС/АКПП ===\nСохраненные (03): $dtc\nОжидающие (07): $pending"
     }
 
     suspend fun clearErrors(): String {
-        sendCommand("ATSP0", 400)
         sendCommand("ATSH 68 6A F1", 400)
-        val c1 = sendCommand("04", 3500)
-        sendCommand("ATPC", 400)
-        sendCommand("ATSP4", 400)
-        sendCommand("ATIIA 28", 400)
-        sendCommand("ATSH 82 28 F1", 400)
-        val c2 = sendCommand("14", 7000)
-        sendCommand("ATPC", 400)
-        sendCommand("ATIIA 33", 400)
-        sendCommand("ATSP0", 500)
-        sendCommand("0100", 6000)
-        return "Сброс ДВС: $c1\nСброс ABS: $c2"
+        val c1 = sendCommand("04", 2500)
+        return "Сброс ошибок (04): $c1"
     }
 
     fun parseCoolant(raw: String): Int? {
@@ -169,3 +121,4 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         return null
     }
 }
+
