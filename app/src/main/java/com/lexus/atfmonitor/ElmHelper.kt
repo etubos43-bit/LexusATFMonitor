@@ -76,12 +76,13 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
     }
 
     suspend fun probeAtfPids(): String {
-        val sb = StringBuilder("=== ПОДДЕРЖИВАЕМЫЕ PID (RX300) ===\n")
+        val sb = StringBuilder("=== TOYOTA PID (01A0 / 01C0) ===\n")
         sendCommand("ATSH 68 6A F1", 400)
-        for (pid in listOf("0100", "0120", "0140", "0160", "0180", "01A0", "01C0")) {
-            val r = sendCommand(pid, 1500)
-            if (!r.contains("NO DATA") && !r.contains("ERROR")) {
-                sb.append("$pid: $r\n")
+        val candidates = listOf("01A1", "01A2", "01A3", "01A4", "01AC", "01AD", "01AE", "01AF", "01D1", "01D2", "01D3", "01D5")
+        for (pid in candidates) {
+            val r = sendCommand(pid, 1200)
+            if (!r.contains("NO DATA") && !r.contains("ERROR") && r.isNotEmpty()) {
+                sb.append("$pid -> $r\n")
             }
         }
         return sb.toString()
@@ -89,9 +90,10 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
 
     suspend fun scanErrors(): String {
         sendCommand("ATSH 68 6A F1", 400)
-        val dtc = sendCommand("03", 2500)
-        val pending = sendCommand("07", 2500)
-        return "=== ОШИБКИ ДВС/АКПП ===\nСохраненные (03): $dtc\nОжидающие (07): $pending"
+        val dtc = sendCommand("03", 2000)
+        val clean = dtc.replace(" ", "")
+        val status = if (clean.contains("43000000000000")) "Ошибок ДВС/АКПП нет (Чисто)" else "Коды: $dtc"
+        return "=== ДИАГНОСТИКА ===\n$status"
     }
 
     suspend fun clearErrors(): String {
@@ -108,9 +110,9 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
 
     fun parseAtf(raw: String, pid: String): Int? {
         val clean = raw.replace(" ", "")
-        val marker = when (pid) {
-            "21D9" -> "61D9"
-            "21B4" -> "61B4"
+        val marker = when {
+            pid.startsWith("01") -> "41" + pid.substring(2)
+            pid == "21D9" -> "61D9"
             else -> "6101"
         }
         val idx = clean.indexOf(marker)
@@ -121,4 +123,3 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         return null
     }
 }
-
