@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
   
             private val headers = listOf("ATSH 68 6A F1", "ATSH 68 10 F1", "ATSH 82 10 F1")
     private val pids = listOf("01AC", "01B4", "01D6", "21D9", "2101")
-
+private val thresholds = listOf(20, 25, 30, 35, 40, 50)
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
