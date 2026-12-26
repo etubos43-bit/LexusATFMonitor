@@ -76,11 +76,11 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
     }
 
     suspend fun probeAtfPids(): String {
-        val sb = StringBuilder("=== TOYOTA PID (01A0 / 01C0) ===\n")
+        val sb = StringBuilder("=== ВСЕ АКТИВНЫЕ TOYOTA PID ===\n")
         sendCommand("ATSH 68 6A F1", 400)
-        val candidates = listOf("01A1", "01A2", "01A3", "01A4", "01AC", "01AD", "01AE", "01AF", "01D1", "01D2", "01D3", "01D5")
-        for (pid in candidates) {
-            val r = sendCommand(pid, 1200)
+        val allActive = listOf("01A5", "01A6", "01A7", "01AC", "01B0", "01B4", "01B6", "01B8", "01BA", "01D6", "01D7", "01D8", "01DA", "01DB", "01DC", "01E0")
+        for (pid in allActive) {
+            val r = sendCommand(pid, 1000)
             if (!r.contains("NO DATA") && !r.contains("ERROR") && r.isNotEmpty()) {
                 sb.append("$pid -> $r\n")
             }
@@ -110,6 +110,13 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
 
     fun parseAtf(raw: String, pid: String): Int? {
         val clean = raw.replace(" ", "")
+        if (pid == "01AC") {
+            val idx = clean.indexOf("41AC")
+            if (idx != -1 && clean.length >= idx + 8) {
+                // 2-й байт данных (2F -> 47 - 40 = +7 °C)
+                return clean.substring(idx + 6, idx + 8).toIntOrNull(16)?.minus(40)
+            }
+        }
         val marker = when {
             pid.startsWith("01") -> "41" + pid.substring(2)
             pid == "21D9" -> "61D9"
