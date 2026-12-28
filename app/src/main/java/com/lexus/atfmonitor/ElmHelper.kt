@@ -75,17 +75,69 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
             .trim()
     }
 
-    suspend fun probeAtfPids(): String {
-        val sb = StringBuilder("=== ВСЕ АКТИВНЫЕ TOYOTA PID ===\n")
-        sendCommand("ATSH 68 6A F1", 400)
-        val allActive = listOf("01A5", "01A6", "01A7", "01AC", "01B0", "01B4", "01B6", "01B8", "01BA", "01D6", "01D7", "01D8", "01DA", "01DB", "01DC", "01E0")
-        for (pid in allActive) {
-            val r = sendCommand(pid, 1000)
-            if (!r.contains("NO DATA") && !r.contains("ERROR") && r.isNotEmpty()) {
-                sb.append("$pid -> $r\n")
-            }
+    suspend fun initAbsMode(): String {
+        sendCommand("ATPC", 400)
+        sendCommand("ATSP5", 400)
+        sendCommand("ATSH 81 28 F1", 400)
+        val fast = sendCommand("81", 2500)
+        if (!fast.contains("ERROR") && !fast.contains("NO DATA") && fast.contains("C1")) {
+            sendCommand("ATSH 82 28 F1", 400)
+            return "ABS подключен (Fast Init)"
         }
-        return sb.toString()
+        sendCommand("ATPC", 400)
+        sendCommand("ATSP4", 400)
+        sendCommand("ATIIA 28", 400)
+        sendCommand("ATST 64", 400)
+        sendCommand("ATSH 82 28 F1", 400)
+        val slow = sendCommand("81", 6500)
+        return "ABS Init: $slow"
+    }
+
+    suspend fun readAbsSensors(): String {
+        val rWheels = sendCommand("2101", 1200)
+        val rSteerYaw = sendCommand("2102", 1200)
+        val wheelsText = parseWheels(rWheels)
+        val steerText = parseSteerAndYaw(rSteerYaw)
+        return "$wheelsText\n$steerText\nRAW01: $rWheels\nRAW02: $rSteerYaw"
+    }
+
+    suspend fun returnToEngineMode() {
+        sendCommand("ATPC", 400)
+        sendCommand("ATIIA 33", 400)
+        sendCommand("ATSP0", 500)
+        sendCommand("ATSH 68 6A F1", 400)
+        sendCommand("0100", 6000)
+    }
+
+    private fun parseWheels(raw: String): String {
+        val clean = raw.replace(" ", "")
+        val idx = clean.indexOf("6101")
+        if (idx != -1 && clean.length >= idx + 12) {
+            val fl = clean.substring(idx + 4, idx + 6).toIntOrNull(16) ?: 0
+            val fr = clean.substring(idx + 6, idx + 8).toIntOrNull(16) ?: 0
+            val rl = clean.substring(idx + 8, idx + 10).toIntOrNull(16) ?: 0
+            val rr = clean.substring(idx + 10, idx + 12).toIntOrNull(16) ?: 0
+            return "Колёса (км/ч): FL=$fl | FR=$fr | RL=$rl | RR=$rr"
+        }
+        return "Колёса: ожидание данных..."
+    }
+
+    private fun parseSteerAndYaw(raw: String): String {
+        val clean = raw.replace(" ", "")
+        val idx = clean.indexOf("6102")
+        if (idx != -1 && clean.length >= idx + 12) {
+            val b1 = clean.substring(idx + 4, idx + 6).toIntOrNull(16) ?: 0
+            val b2 = clean.substring(idx + 6, idx + 8).toIntOrNull(16) ?: 0
+            val yawRaw = clean.substring(idx + 8, idx + 10).toIntOrNull(16) ?: 128
+            val decRaw = clean.substring(idx + 10, idx + 12).toIntOrNull(16) ?: 128
+            val rawAngle = (b1 shl 8) or b2
+            val signedAngle = if (rawAngle > 32767) rawAngle - 65536 else rawAngle
+            val deg = String.format("%.1f", signedAngle * 0.1)
+            val yaw = yawRaw - 128
+            val decel = decRaw - 128
+            return "Руль: $deg° | Рысканье: $yaw | Замедл: $decel"
+        }
+        return "Руль / Рысканье: ожидание данных..."
     }
 
     suspend fun scanErrors(): String {
@@ -93,7 +145,7 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         val dtc = sendCommand("03", 2000)
         val clean = dtc.replace(" ", "")
         val status = if (clean.contains("43000000000000")) "Ошибок ДВС/АКПП нет (Чисто)" else "Коды: $dtc"
-        return "=== ДИАГНОСТИКА ===\n$status"
+        return "=== ДИАГНОСТИКА ДВС/АКПП ===\n$status"
     }
 
     suspend fun clearErrors(): String {
@@ -113,7 +165,6 @@ class ElmHelper(private val adapter: BluetoothAdapter?) {
         if (pid == "01AC") {
             val idx = clean.indexOf("41AC")
             if (idx != -1 && clean.length >= idx + 8) {
-                // 2-й байт данных (2F -> 47 - 40 = +7 °C)
                 return clean.substring(idx + 6, idx + 8).toIntOrNull(16)?.minus(40)
             }
         }
