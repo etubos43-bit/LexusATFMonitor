@@ -174,3 +174,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun startTimer(min: Int) {
         countDownTimer?.cancel()
+        countDownTimer = object : CountDownTimer(min * 60000L, 1000) {
+            override fun onTick(ms: Long) { val s = ms / 1000; tvTimer.text = String.format("Таймер %02d:%02d", s / 60, s % 60) }
+            override fun onFinish() { tvTimer.text = "Таймер 00:00"; try { ToneGenerator(AudioManager.STREAM_ALARM, 100).startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1200) } catch (_: Exception) {} }
+        }.start()
+    }
+    private suspend fun setStatus(t: String) = withContext(Dispatchers.Main) { tvStatus.text = "Статус: $t" }
+    override fun onDestroy() { super.onDestroy(); countDownTimer?.cancel(); stopMonitoring() }
+}
