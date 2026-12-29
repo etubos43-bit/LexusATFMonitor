@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
                             lastHdr = ""
                         }
                         if (isAbsMode) {
-                            if (!absInitialized) { val m = elm.initAbsMode(); absInitialized = true; withContext(Dispatchers.Main) { tvRawLog.text = m } }
+                            if (!absInitialized) { val m = elm.initAbsMode(); absInitialized = true; withContext(Dispatchers.Main) { tvRawLog.text = m } ; delay(4000)}
                             val absData = elm.readAbsSensors()
                             withContext(Dispatchers.Main) { tvRawLog.text = absData }
                             delay(500)
